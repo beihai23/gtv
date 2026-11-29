@@ -56,9 +56,11 @@ or tree file lists and unified or side-by-side patch modes.
 ![The full-width diff view with a syntax-highlighted patch](https://raw.githubusercontent.com/beihai23/gtv/main/vscode-gtv/docs/screenshots/03-diff.png)
 
 **Focus on the branches you care about** — star a branch (★ in the lane menu
-or the lane manager) and it becomes a persistent favorite. The header trio
-narrows the canvas instantly: **Active** keeps the liveliest lanes, **★
-Starred** keeps just your favorites, **All** restores everything. Fold any
+or the lane manager) and it becomes a persistent favorite. The header's lane
+view narrows the canvas instantly: **Active** keeps the liveliest lanes, **★
+Starred** keeps just your favorites, **Author** keeps the lanes carrying
+commits by the authors you tick (searchable by name or mail; the lane menu
+also offers "Only lanes by X"), **All** restores everything. Fold any
 lane with the × on its chip — it sinks into a sediment row instead of leaving
 a hole. Press `/` for the lane manager: search, star, fold, or include /
 exclude branches from the loaded set.

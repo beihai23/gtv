@@ -218,10 +218,21 @@ src/
                   delay + 500ms minimum show, pure step(gate, busy, now));
                   Timeline's useDelayedBusy wraps it with setTimeout
   laneview.ts     lane view modes (the map model): modeHiddenLanes computes
-                  the DISPLAY-level exclusion set for the header trio (all /
-                  ★ starred / active top-N) — HEAD's lane and manually
-                  restored lanes always survive, and a mode that would fold
-                  every alive lane is a no-op (a blank canvas helps nobody)
+                  the DISPLAY-level exclusion set for the header modes (all /
+                  ★ starred / active top-N / author) — HEAD's lane, starred
+                  lanes and manually restored lanes always survive, and a
+                  mode that would fold every alive lane is a no-op (a blank
+                  canvas helps nobody)
+  authors.ts      commit-author index behind the `author` mode: one pass over
+                  the loaded commits yields the author list and, per branch
+                  lane, the authors with a commit ON it — lane_owner only,
+                  refs never widen it (origin/x rides a synced tip without
+                  being a lane; a ref-only lane carries nobody). Identity =
+                  the lower-cased mail (`n:<name>` when a commit carries
+                  none), display name = the most-used one — one person under
+                  two mails lists twice, as in git shortlog without a
+                  mailmap. authorsInWindow re-counts the picker rows over
+                  the date window. All pure
   viewpersist.ts  per-repo view memory: the timeline camera (zoom k + pan
                   x/y, gtv_viewport:<path>) and the date-range pref with its
                   Custom input strings (gtv_daterange:<path>), same defensive
@@ -262,13 +273,26 @@ src/
                   is drag-resizable (the .panel-resizer divider feeds
                   --details-w, persisted in detailSize.ts) and Esc or an
                   empty-canvas click dismisses it — Esc peels one layer per
-                  press (locate float → compare pair → details → ref panel),
+                  press (locate float → author picker → compare pair →
+                  details → ref panel),
                   and canvas clicks that follow a pan drag are filtered by
                   movement in Timeline; lane narrowing follows the MAP model
                   — day-to-day verbs are display-level and instant: the
-                  header trio (all / ★ starred / active top-N,
+                  header modes (all / ★ starred / active top-N / author,
                   laneview.ts's computed fold set; ★ also expands starred
-                  dead lanes via restoredSet), per-lane fold (chip hover × /
+                  dead lanes via restoredSet, the author mode its lanes via
+                  freshnessRestored — a SECOND set, so a manual fold still
+                  folds them; the author selection is session-only and kept
+                  across 全部, an author the index no longer knows drops out
+                  at render through the derived `viewMode` (empty selection
+                  = the all view, never a post-paint effect), the lane
+                  menu's "Only lanes by X" REPLACES it, and the time scope
+                  filters the author mode's LANES as well: authorKeep is
+                  read off a second index over the windowed commits
+                  (authorIndexScoped), so the author's out-of-window
+                  branches vanish — a selection with nothing in range keeps
+                  the mode lit and shows the quick bar's note), per-lane
+                  fold (chip hover × /
                   lane menu, session-only userCollapsed) reuses the
                   dead-lane sediment pipeline (the DeadKind 'hidden' row),
                   while the narrowed view modes go further: everything
@@ -431,8 +455,9 @@ cargo run --example dump_json -- /path/to/repo > public/mock-data.json
 There is no CI, no linter config, and no formatter config beyond the defaults.
 TypeScript is the gate on the frontend (`npm run build` runs `tsc` with `strict`,
 `noUnusedLocals`, `noUnusedParameters`). Frontend pure-function tests use vitest
-(`npm test`, 213 cases across 23 files: `src/inactive.test.ts`,
+(`npm test`, 235 cases across 24 files, 4 skipped: `src/inactive.test.ts`,
 `src/laneview.test.ts`, `src/laneview.pipeline.test.ts`,
+`src/authors.test.ts`,
 `src/locate.test.ts`, `src/related.test.ts`, `src/daterange.test.ts`,
 `src/refs.test.ts`, `src/persist.test.ts`, `src/viewpersist.test.ts`,
 `src/terminalSize.test.ts`, `src/detailSize.test.ts`,

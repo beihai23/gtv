@@ -41,8 +41,8 @@ const USAGE: HelpSection = {
       en: 'Lanes: the left rail names each branch — click to focus it (others fade), right-click for the menu: copy name, focus, expand all, view from this branch, related only, check out, compare with HEAD.',
     },
     {
-      zh: '过滤:顶部分支面板支持搜索和勾选;📌 固定常用分支后,用镜头一键只看它们;时间范围可限定展示窗口;不活跃的泳道自动收拢为「已归档/休眠」沉积行,点击可展开。',
-      en: 'Filter: the branch panel searches and checks; 📌 pin the branches you care about and the lens shows just them; a date range crops the window; inactive lanes fold into Archived/Dormant rows — click to expand.',
+      zh: '过滤:顶部的「泳道视图」一键收窄画布——「活跃」只留最近活跃的泳道,「★ 收藏」只留收藏的,「作者」只留所选作者有提交的泳道(点开勾选作者;泳道右键菜单也有「只看某人的分支」),「全部」恢复;泳道管理器(按 /)支持搜索、收藏与勾选;时间范围可限定展示窗口;不活跃的泳道自动收拢为「已归档/休眠」沉积行,点击可展开。',
+      en: 'Filter: the header lane view narrows the canvas in one click — Active keeps the liveliest lanes, ★ Starred your favorites, Author the lanes of the authors you tick (the lane menu also offers "Only lanes by X"), All restores everything; the lane manager (/) searches, stars and checks; a date range crops the window; inactive lanes fold into Archived/Dormant rows — click to expand.',
     },
     {
       zh: '更早的历史:把画布拖过左缘会自动分页加载。仓库在磁盘上的变化(提交、合并、fetch)会自动刷新到图上;「获取」按钮手动 fetch 远端。',

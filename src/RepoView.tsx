@@ -14,6 +14,7 @@ import { computeInactive, collapseLanes, DEAD_KINDS } from './inactive';
 import type { DeadKind, SedimentKind } from './inactive';
 import { modeHiddenLanes, ACTIVE_MODE_SIZE } from './laneview';
 import type { LaneViewMode } from './laneview';
+import { authorLanesOf, authorsInWindow, collectAuthors } from './authors';
 import { applyDateRange, emptyLaneDead, outOfRangeIds } from './daterange';
 import type { DateRange } from './daterange';
 import { savePinned, loadPinned } from './persist';
@@ -85,6 +86,10 @@ interface RepoViewProps {
 // view is computed (avoids per-render Set churn re-triggering its effects).
 const NO_IDS: Set<string> = new Set();
 
+// Same trick for the author mode's inputs, which sit in pipeline memo deps
+// (a fresh Set per render would re-run the whole fold pipeline every time).
+const NO_KEYS: ReadonlySet<string> = new Set();
+
 // Same stable-identity trick for the patchLinks "off" branch: a fresh []
 // per render would land in Timeline's draw-effect deps and force a full d3
 // scene redraw on every App render (NO_IDS precedent).
@@ -100,6 +105,19 @@ function truncateMiddle(name: string, max: number = CHIP_LABEL_MAX): string {
   const head = Math.ceil((max - 1) / 2);
   const tail = Math.floor((max - 1) / 2);
   return `${name.slice(0, head)}…${name.slice(name.length - tail)}`;
+}
+
+// Author chips under the 作者 segment: the name keeps this many chars
+// before the middle ellipsis. The mail is the honest full identity but
+// three chips' wide; the chip's title carries it.
+const AUTHOR_CHIP_MAX = 18;
+
+/** Avatar initial for an author row: the first character of the display
+ *  name (by code point, so a CJK or emoji name is not split), upper-cased
+ *  for Latin handles ("lance.wang" -> "L"). */
+function authorInitial(name: string): string {
+  const first = [...name.trim()][0];
+  return first === undefined ? '?' : first.toUpperCase();
 }
 
 // Caught values are `unknown`; the issue-report ring buffer wants the message.
@@ -181,6 +199,17 @@ export default function RepoView({
   // family selector that replaced second-level member tabs. A member is
   // an anchor parameter of THIS view, not another view.
   const [memberMenuOpen, setMemberMenuOpen] = useState(false);
+  // Author picker (the `author` view mode's dropdown): open flag, its own
+  // search query and keyboard highlight. The query lives only as long as
+  // the picker does (closePanel's rule). The SELECTION it edits is declared
+  // next to viewMode below -- that one outlives the picker.
+  const [authorMenuOpen, setAuthorMenuOpen] = useState(false);
+  const [authorQuery, setAuthorQuery] = useState('');
+  const [authorRowHighlight, setAuthorRowHighlight] = useState(0);
+  const authorInputRef = useRef<HTMLInputElement>(null);
+  // The 作者 segment: Esc hands focus back to it (an outside click must not
+  // pull focus to wherever the user just clicked).
+  const authorSegRef = useRef<HTMLButtonElement>(null);
   // M3.1 checkout: pending dirty-worktree confirm (null until the preflight
   // reports a dirty worktree) and the branch of the last successful switch
   // (drives the transient success banner; null = no banner).
@@ -267,6 +296,7 @@ export default function RepoView({
     if (!active) {
       setViewMenuOpen(false);
       setMemberMenuOpen(false);
+      setAuthorMenuOpen(false);
       closePanel();
     }
   }, [active, closePanel]);
@@ -329,19 +359,18 @@ export default function RepoView({
   // Map-model narrowing, both DISPLAY-level (instant, no backend trip):
   // userCollapsed = lanes folded from the canvas (chip × / lane menu),
   // deliberately session-only -- reopening the app must never start with
-  // lanes missing. viewMode = the header trio (all / ★ starred / active N),
-  // a COMPUTED fold set that re-derives from current activity on every
-  // refresh, so the lit pill never lies (the old lens presets did).
+  // lanes missing. viewMode = the header modes (all / ★ starred / active N
+  // / author), a COMPUTED fold set that re-derives from current activity on
+  // every refresh, so the lit pill never lies (the old lens presets did).
   const [userCollapsed, setUserCollapsed] = useState<Set<string>>(new Set());
-  const [viewMode, setViewMode] = useState<LaneViewMode>('all');
-  // The restore set the whole fold pipeline respects: the eye toggles, plus
-  // -- in the starred mode -- the stars themselves. A star means "at hand":
-  // a starred dormant lane must surface in the starred view, not stay
-  // buried under the freshness rule.
-  const restoredSet = useMemo(
-    () => (viewMode === 'starred' ? new Set([...expandedDead, ...pinnedBranches]) : expandedDead),
-    [viewMode, expandedDead, pinnedBranches],
-  );
+  // The STORED mode. `viewMode` just below is the one the pipeline obeys;
+  // they differ only in the degenerate author case spelled out there.
+  const [viewModeRaw, setViewMode] = useState<LaneViewMode>('all');
+  // Author filter: the keys (authors.ts authorKey) of the authors whose
+  // lanes the `author` mode keeps. Session-only like the mode itself, and
+  // kept across "全部" the way stars are kept -- stepping out of the mode
+  // and back in restores the same selection.
+  const [authorSel, setAuthorSel] = useState<Set<string>>(() => new Set());
 
   // Display pipeline (M2.2 order iron rule): gitData -> applyDateRange ->
   // computeInactive(filtered) -> dead union -> collapseLanes. collapseLanes
@@ -349,12 +378,74 @@ export default function RepoView({
   // so mixing views from different snapshots would misplace rows. `view` is
   // the display copy handed to Timeline; `inactive.groups` still lists
   // user-expanded lanes (checked state) even though they left `dead`.
-  // Declared above the handlers because expandTraceGroup (via mergedGroups)
-  // and handleLocate close over `inactive`.
+  // Declared here, at the head of the narrowing state: the author mode reads
+  // its lane set off the windowed commits (authorIndexScoped below), and
+  // everything downstream -- the handlers included (expandTraceGroup via
+  // mergedGroups, handleLocate via inactive) -- closes over its stages.
   const rangedData = useMemo(
     () => (gitData ? applyDateRange(gitData, dateRange) : null),
     [gitData, dateRange],
   );
+  // One pass over the LOADED commits: WHO the authors are -- the picker's
+  // list and the validity of the selection. Which LANES an author keeps is
+  // a separate question, answered inside the time scope (next memo).
+  const authorIndex = useMemo(
+    () => (gitData ? collectAuthors(gitData.commits) : null),
+    [gitData],
+  );
+  // The same index over what the date window leaves (null without a
+  // window: applyDateRange hands gitData back untouched). In the author
+  // mode the time scope filters LANES as well as commits: a lane counts
+  // only with a commit by the author INSIDE the window, so the author's
+  // out-of-window branches vanish instead of sitting on the canvas empty.
+  const authorIndexScoped = useMemo(
+    () => (rangedData && rangedData !== gitData ? collectAuthors(rangedData.commits) : null),
+    [rangedData, gitData],
+  );
+  // Only keys the index still knows count. A refresh can rewrite the
+  // selected author away (rebased commits, a narrowed loaded set); the raw
+  // selection then holds a ghost until the next visit to the picker, but a
+  // ghost must never drive the view.
+  const activeAuthors = useMemo(() => {
+    if (!authorIndex || authorSel.size === 0) return NO_KEYS;
+    const live = new Set<string>();
+    for (const key of authorSel) if (authorIndex.byKey.has(key)) live.add(key);
+    return live.size === 0 ? NO_KEYS : live;
+  }, [authorIndex, authorSel]);
+  // The lanes the selection keeps, read inside the time scope.
+  const authorKeep = useMemo(
+    () => (authorIndex && activeAuthors.size > 0 ? authorLanesOf(authorIndexScoped ?? authorIndex, activeAuthors) : NO_KEYS),
+    [authorIndex, authorIndexScoped, activeAuthors],
+  );
+  // The author mode with no surviving author has nothing to keep -- it
+  // would show HEAD and the stars over a blank canvas, a lit segment
+  // explaining nothing -- so it IS the all view until an author is picked.
+  // Derived at render (never a post-paint effect): the refresh that erases
+  // the last author must not paint one narrowed frame on the way back.
+  // The effect only folds the stored state in step.
+  const viewMode: LaneViewMode =
+    viewModeRaw === 'author' && activeAuthors.size === 0 ? 'all' : viewModeRaw;
+  useEffect(() => {
+    if (viewModeRaw !== viewMode) setViewMode(viewMode);
+  }, [viewModeRaw, viewMode]);
+  // The restore set the fold pipeline respects: the eye toggles, plus --
+  // in the starred mode -- the stars themselves. A star means "at hand": a
+  // starred dormant lane must surface in the starred view, not stay buried
+  // under the freshness rule.
+  const restoredSet = useMemo(
+    () => (viewMode === 'starred' ? new Set([...expandedDead, ...pinnedBranches]) : expandedDead),
+    [viewMode, expandedDead, pinnedBranches],
+  );
+  // The freshness rule's own restore set. The author mode's lanes bypass
+  // it exactly as stars do (an author's merged branch is the point of the
+  // view, and a lane on the canvas must never be listed under Archived) --
+  // but through a SECOND set: restoredSet also shields manual folds, and
+  // folding one of the author's lanes must still fold.
+  const freshnessRestored = useMemo(
+    () => (viewMode === 'author' ? new Set([...expandedDead, ...authorKeep]) : restoredSet),
+    [viewMode, expandedDead, authorKeep, restoredSet],
+  );
+
   // Non-tag lanes the window emptied out, in computeInactive's InactiveInfo
   // shape so the panel groups can mirror them (dead for the canvas union,
   // groups for the panel chips). Computed only while a window is ACTIVE:
@@ -367,12 +458,12 @@ export default function RepoView({
   // active by wall-clock but empty inside the window is still noise in this
   // view.
   const rangeEmpty = useMemo(
-    () => (dateRange.kind !== 'all' && rangedData ? emptyLaneDead(rangedData, restoredSet) : null),
-    [dateRange.kind, rangedData, restoredSet],
+    () => (dateRange.kind !== 'all' && rangedData ? emptyLaneDead(rangedData, freshnessRestored) : null),
+    [dateRange.kind, rangedData, freshnessRestored],
   );
   const inactive = useMemo(
-    () => (rangedData ? computeInactive(rangedData, inactiveDays, restoredSet) : null),
-    [rangedData, inactiveDays, restoredSet],
+    () => (rangedData ? computeInactive(rangedData, inactiveDays, freshnessRestored) : null),
+    [rangedData, inactiveDays, freshnessRestored],
   );
   // Latest activity time per ref (branch lane or tag), derived from the
   // loaded commits; feeds the branch-chip ordering AND the `active` view
@@ -401,13 +492,13 @@ export default function RepoView({
   }, [inactive, rangeEmpty]);
   // Display-level fold map (map model). 'all' keeps today's semantics:
   // manual canvas folds become 'hidden' sediment rows on top of the
-  // freshness/date-window rules. Narrowed modes (★ starred / active) go
-  // further — every lane outside the keep set is 'excluded' and VANISHES
-  // from the canvas outright (no sediment row, no bars; the mode means
-  // "show exactly these"), with the freshness classification skipped
-  // entirely. Manual folds still win over the mode (a folded starred lane
-  // stays folded), and restoredSet -- the eye toggles, plus the stars
-  // themselves in the starred mode ("at hand") -- always survives.
+  // freshness/date-window rules. Narrowed modes (★ starred / active /
+  // author) go further — every lane outside the keep set is 'excluded' and
+  // VANISHES from the canvas outright (no sediment row, no bars; the mode
+  // means "show exactly these"), with the freshness classification skipped
+  // entirely. Manual folds still win over the mode, and restoredSet -- the
+  // eye toggles, plus the stars themselves in the starred mode ("at hand")
+  // -- always survives.
   const modeDead = useMemo(() => {
     const hidden = new Map<string, DeadKind>();
     if (!rangedData || !gitData) return hidden;
@@ -424,13 +515,14 @@ export default function RepoView({
       gitData.head_branch,
       name => refActivity.get(name) ?? 0,
       restoredSet,
+      authorKeep,
     );
     for (const name of names) hidden.set(name, 'excluded');
     for (const name of userCollapsed) {
       if (!restoredSet.has(name)) hidden.set(name, 'hidden');
     }
     return hidden;
-  }, [rangedData, gitData, viewMode, pinnedBranches, refActivity, restoredSet, userCollapsed]);
+  }, [rangedData, gitData, viewMode, pinnedBranches, refActivity, restoredSet, authorKeep, userCollapsed]);
   const dead = useMemo(() => {
     const m = new Map(modeDead);
     // Narrowed modes carry their own universe (kept lanes + excluded
@@ -455,14 +547,17 @@ export default function RepoView({
   useEffect(() => {
     let excluded = 0;
     for (const kind of modeDead.values()) if (kind === 'excluded') excluded++;
+    const authors = [...activeAuthors].map(k => authorIndex?.byKey.get(k)?.name ?? k);
     console.debug(
       '[gtv] view', viewMode,
       `stars=${pinnedBranches.length}`,
+      `authors=${activeAuthors.size}`,
       `lanes=${branchList.length}`,
       `excluded=${excluded}`,
       `stars=[${pinnedBranches.join(',')}]`,
+      `authors=[${authors.join(',')}]`,
     );
-  }, [viewMode, modeDead, pinnedBranches, branchList]);
+  }, [viewMode, modeDead, pinnedBranches, activeAuthors, authorIndex, branchList]);
   // Sibling members' checkouts (branch -> member name), current member
   // excluded: Timeline badges those lanes with a house marker. Memoized
   // for identity -- it sits in Timeline's draw-effect deps.
@@ -1283,6 +1378,93 @@ export default function RepoView({
     handleFilterChange(branchList.map(b => b.name));
   }, [branchList, handleFilterChange]);
 
+  // --- author mode (the fourth header mode) -------------------------------
+  // Picker rows: everybody of the loaded history, counted over the time
+  // scope when one is active (authors.ts authorsInWindow) -- the numbers
+  // must say what a tick will keep.
+  const authorRows = useMemo(
+    () => (authorIndex ? authorsInWindow(authorIndex, authorIndexScoped, authorQuery) : []),
+    [authorIndex, authorIndexScoped, authorQuery],
+  );
+  // The chips under the 作者 segment: the picked authors in index order
+  // (busiest first), so a chip never jumps around as counts move.
+  const pickedAuthors = useMemo(
+    () => (authorIndex ? authorIndex.authors.filter(a => activeAuthors.has(a.key)) : []),
+    [authorIndex, activeAuthors],
+  );
+  // The selection is intact but keeps no lane. Inside a time scope that is
+  // the honest "nothing of theirs in range" -- the canvas shows only the
+  // survivors (HEAD, stars), so the quick bar and the picker's footer say
+  // why rather than leaving a lit segment over an unexplained canvas.
+  const authorEmpty = activeAuthors.size > 0 && authorKeep.size === 0;
+  const authorEmptyKey = authorIndexScoped ? 'authorNoLanesInRange' : 'authorNoLanes';
+  // Every way of editing the selection lands in toggleAuthor: a picker row,
+  // the × on a chip. Any non-empty selection IS the author mode; emptying it
+  // hands the view back to 全部 -- a filter with nothing left in it shows
+  // everything (a lit segment over HEAD-only would explain nothing). The
+  // derived `viewMode` above turns that last untick into the fallback in
+  // the same render, so no narrowed frame is ever painted.
+  const toggleAuthor = useCallback((key: string) => {
+    setAuthorSel(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key); else next.add(key);
+      return next;
+    });
+    setViewMode('author');
+  }, []);
+  // Lane-menu "only lanes by X": a new focus, so it REPLACES the selection
+  // (the same verb shape as relatedOnly, which replaces the loaded set).
+  const handleFilterByAuthor = useCallback((key: string) => {
+    setAuthorSel(new Set([key]));
+    setViewMode('author');
+  }, []);
+  // One exit path for the picker (closePanel's rule for the manager): the
+  // query and the highlight die with it. `refocus` only on the keyboard
+  // path -- an outside click keeps the focus wherever it just landed.
+  const closeAuthorMenu = useCallback((refocus: boolean) => {
+    setAuthorMenuOpen(false);
+    setAuthorQuery('');
+    setAuthorRowHighlight(0);
+    if (refocus) authorSegRef.current?.focus();
+  }, []);
+  // Opening the picker: the manager panel hangs into the same air below the
+  // header, so it steps aside.
+  const openAuthorMenu = () => {
+    closePanel();
+    setAuthorMenuOpen(true);
+  };
+  // The 作者 segment. Lit (or nothing picked yet): the click adjusts the
+  // selection, so the picker opens. Otherwise the click is the mode switch,
+  // exactly like ★ -- the picked authors are already on show as chips.
+  const onAuthorSegmentClick = () => {
+    if (authorMenuOpen) {
+      closeAuthorMenu(false);
+      return;
+    }
+    if (viewMode === 'author' || activeAuthors.size === 0) {
+      openAuthorMenu();
+      return;
+    }
+    setViewMode('author');
+  };
+  // Keyboard walk of the picker rows, in the field (focus never leaves it).
+  // An IME composition owns the keys while it runs: Enter confirms the
+  // pinyin candidate, the arrows walk candidates -- neither may tick a row.
+  const onAuthorSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
+    if (authorRows.length === 0) return;
+    if (authorRows.length === 0) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setAuthorRowHighlight(i =>
+        Math.min(Math.max(i + (e.key === 'ArrowDown' ? 1 : -1), 0), authorRows.length - 1));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const a = authorRows[Math.min(authorRowHighlight, authorRows.length - 1)];
+      if (a) toggleAuthor(a.key);
+    }
+  };
+
   // Dead-lane panel groups (newest activity first, matching the rows
   // above). The search box filters them too: a lane collapsed into the
   // sediment is exactly the one a user goes looking for by name.
@@ -1468,8 +1650,9 @@ export default function RepoView({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // locateOpen first: the floating search sits above the panel and owns
-      // the Esc -- one press peels it, the NEXT press closes the pair.
-      if (!active || e.key !== 'Escape' || detailsWide || locateOpen) return;
+      // the Esc -- one press peels it, the NEXT press closes the pair. The
+      // author picker sits between the two.
+      if (!active || e.key !== 'Escape' || detailsWide || locateOpen || authorMenuOpen) return;
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
       // A COMPLETE pair is an open panel: Esc closes it. A half-pair is
@@ -1488,7 +1671,7 @@ export default function RepoView({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [active, comparePair, detailsWide, locateOpen, selectedCommit]);
+  }, [active, comparePair, detailsWide, locateOpen, authorMenuOpen, selectedCommit]);
 
   // H = "go home" (Age of Empires): snap the camera back to HEAD. Plain H
   // only — with Cmd/Ctrl it means something else (Cmd+H hides the window,
@@ -1554,6 +1737,55 @@ export default function RepoView({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [active, showAllTags, locateOpen, detailsWide, comparePair, selectedCommit, closePanel]);
+
+  // The author picker and the lane manager hang into the same air below the
+  // header and the manager always wins that overlap (its backdrop is a
+  // header-level layer, the picker sits in a lower stacking context) -- so
+  // an open manager means a closed picker. One effect covers every path
+  // that opens the manager: the trigger, "/" and the star bar's +N.
+  useEffect(() => {
+    if (showAllTags) setAuthorMenuOpen(false);
+  }, [showAllTags]);
+
+  // Opening the picker puts the cursor in its search field; the highlighted
+  // row stays inside the scroll area (the manager's contract, safe for the
+  // same reason: only the active tab can hold an open picker).
+  useEffect(() => {
+    if (authorMenuOpen) authorInputRef.current?.focus();
+  }, [authorMenuOpen]);
+  useEffect(() => {
+    if (!authorMenuOpen) return;
+    document.querySelector('.author-row.hl')?.scrollIntoView({ block: 'nearest' });
+  }, [authorRowHighlight, authorMenuOpen]);
+
+  // Esc closes the picker from ANY focus position. It slots into the
+  // peel-one-layer order right under the locate float, which stays the
+  // topmost consumer; the details-slot handler below it bails while the
+  // picker is open. An IME composition owns Esc first -- the search field
+  // takes pinyin, and that press cancels the composition.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!active || e.key !== 'Escape' || !authorMenuOpen || locateOpen || e.isComposing) return;
+      closeAuthorMenu(true);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active, authorMenuOpen, locateOpen, closeAuthorMenu]);
+
+  // Outside click closes the picker -- a document listener rather than the
+  // header menus' transparent backdrop: the picker is anchored inside the
+  // lens block, which sits in .header-chips' own stacking context BELOW any
+  // header-level backdrop, so a backdrop would cover the picker it guards.
+  // The click is not swallowed either: it lands on whatever was clicked.
+  useEffect(() => {
+    if (!authorMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (e.target instanceof Element && e.target.closest('.author-menu, .lens-seg-btn-author')) return;
+      closeAuthorMenu(false);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [authorMenuOpen, closeAuthorMenu]);
 
   const handleLocate = useCallback(async (r: LocateResult) => {
     const id = r.kind === 'branch' ? r.commitId : r.id;
@@ -1931,17 +2163,21 @@ export default function RepoView({
                 </>
               )}
             </div>
-            {/* View-mode trio (the map model's header controls): narrowing
-                here is DISPLAY-level -- stars and activity decide what
-                folds, switching is instant, and the lit state is the mode
-                itself so it can never silently unlight (the old lens
+            {/* View-mode control (the map model's header controls): narrowing
+                here is DISPLAY-level -- stars, activity and commit authors
+                decide what folds, switching is instant, and the lit state is
+                the mode itself so it can never silently unlight (the old lens
                 presets did). "全部" is the one heavy verb: it also restores
                 the full LOADED set. A connected segmented control, not
-                three independent pills: the shared border makes the
-                three-way exclusivity readable (the user report), so a lit
-                segment no longer toggles off -- 全部 is the explicit way
-                back. The star dots drop to a SECOND ROW directly under the
-                ★ segment. */}
+                independent pills: the shared border makes the exclusivity
+                readable (the user report), so a lit segment no longer
+                toggles off -- 全部 is the explicit way back.
+                The control is a GRID whose columns are the segments, and
+                each mode's quick bar is a grid item in its own column: star
+                dots hang under ★, author chips (and their picker) under
+                作者 -- tracked in every language, with no hand-tuned offset.
+                The under-cells are width:0 so a long chip never widens the
+                segment it hangs from (App.css .lens-under). */}
             <div className="lens-block">
               <div className="lens-seg" role="group" aria-label={t('modeGroup')}>
                 <button
@@ -1961,6 +2197,22 @@ export default function RepoView({
                 >
                   {t('modeStarred')}
                 </button>
+                {/* The one segment with a picker: an author is chosen, not
+                    toggled. aria-expanded follows the picker (no
+                    aria-haspopup: with a selection in place the click is a
+                    plain mode switch, exactly like ★). */}
+                <button
+                  ref={authorSegRef}
+                  type="button"
+                  className={`lens-seg-btn lens-seg-btn-author${viewMode === 'author' ? ' on' : ''}`}
+                  onClick={onAuthorSegmentClick}
+                  aria-expanded={authorMenuOpen}
+                  title={pickedAuthors.length > 0
+                    ? `${t('modeAuthorTip')} — ${pickedAuthors.map(a => a.name).join(', ')}`
+                    : t('modeAuthorTip')}
+                >
+                  {t('modeAuthor')}
+                </button>
                 <button
                   type="button"
                   className={`lens-seg-btn${viewMode === 'all' ? ' on' : ''}`}
@@ -1969,39 +2221,133 @@ export default function RepoView({
                 >
                   {t('modeAll')}
                 </button>
+                {/* Starred quick bar: one colored dot per favorite (lane colors,
+                    so it doubles as a legend), click = the starred view. It
+                    belongs to the ★ mode, so it hangs UNDER the ★ segment;
+                    inline between the pills it broke the three-way group
+                    apart (the user report). Over STAR_DOT_MAX the rest
+                    collapse into +N, which opens the manager where every
+                    star is listed. Column 2 = the ★ segment. */}
+                {starDots.length > 0 && (
+                  <div className="lens-under lens-under-stars">
+                    <div className="star-dots" role="group" aria-label={t('modeStarredTip')}>
+                      {starDots.map(b => (
+                        <button
+                          key={b.name}
+                          type="button"
+                          className="star-dot"
+                          style={{ background: b.color }}
+                          title={t('starDotTip', { name: b.name })}
+                          aria-label={t('starDotTip', { name: b.name })}
+                          onClick={() => setViewMode('starred')}
+                        />
+                      ))}
+                      {starredOverflow > 0 && (
+                        <button
+                          type="button"
+                          className="star-dot more"
+                          title={t('starMoreTip', { n: starredOverflow })}
+                          onClick={() => setShowAllTags(true)}
+                        >
+                          +{starredOverflow}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {/* Author quick bar + picker, under the 作者 segment (column
+                    3). The chips are the selection at rest (the only place
+                    the view's "by whom" is visible with the picker closed);
+                    the picker anchors to this cell, 4px below its top = a
+                    fixed 8px under the pill whatever the chips do. While
+                    the picker is open the cell reserves the chip row's
+                    height (.open): the first tick must not grow the header
+                    and slide the picker out from under the cursor. */}
+                {(pickedAuthors.length > 0 || authorMenuOpen) && (
+                  <div className={`lens-under lens-under-author${authorMenuOpen ? ' open' : ''}`}>
+                    {pickedAuthors.map(a => (
+                      <span key={a.key} className="author-chip" title={a.email || a.name}>
+                        <span className="author-chip-name">{truncateMiddle(a.name, AUTHOR_CHIP_MAX)}</span>
+                        <button
+                          type="button"
+                          className="author-chip-x"
+                          title={t('authorRemove', { name: a.name })}
+                          aria-label={t('authorRemove', { name: a.name })}
+                          onClick={() => toggleAuthor(a.key)}
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                    {/* Nothing of theirs in scope: the note sits where the
+                        lanes would be explained, click = back to the
+                        picker. */}
+                    {authorEmpty && (
+                      <button type="button" className="author-hint" onClick={openAuthorMenu}>
+                        {t(authorEmptyKey)}
+                      </button>
+                    )}
+                    {authorMenuOpen && (
+                      <div className="author-menu" role="dialog" aria-label={t('authorMenuTitle')}>
+                        <input
+                          ref={authorInputRef}
+                          type="text"
+                          className="panel-search author-menu-search"
+                          placeholder={t('authorSearch')}
+                          aria-label={t('authorSearchTip')}
+                          value={authorQuery}
+                          onChange={e => { setAuthorQuery(e.target.value); setAuthorRowHighlight(0); }}
+                          onKeyDown={onAuthorSearchKeyDown}
+                        />
+                        <div className="author-menu-list">
+                          {authorRows.map((a, i) => {
+                            const checked = activeAuthors.has(a.key);
+                            return (
+                              <div
+                                key={a.key}
+                                className={`author-row${checked ? ' sel' : ''}${i === authorRowHighlight ? ' hl' : ''}`}
+                                role="checkbox"
+                                aria-checked={checked}
+                                title={t('authorRowTip')}
+                                onClick={() => toggleAuthor(a.key)}
+                                onMouseEnter={() => setAuthorRowHighlight(i)}
+                              >
+                                <span className="author-row-box" aria-hidden="true">{checked ? '✓' : ''}</span>
+                                <span className="author-row-avatar" aria-hidden="true">{authorInitial(a.name)}</span>
+                                <span className="author-row-text">
+                                  <span className="author-row-name">{a.name}</span>
+                                  {a.email && <span className="author-row-email">{a.email}</span>}
+                                </span>
+                                {/* Under a time scope the counts describe the
+                                    window; the tooltip keeps the all-time
+                                    numbers. */}
+                                <span
+                                  className="author-row-counts"
+                                  title={authorIndexScoped
+                                    ? t('authorCountsAll', { commits: a.allTime.commits, lanes: a.allTime.lanes })
+                                    : undefined}
+                                >
+                                  {t('authorCounts', { commits: a.commits, lanes: a.lanes })}
+                                </span>
+                              </div>
+                            );
+                          })}
+                          {authorRows.length === 0 && (
+                            <div className="author-menu-empty">{t('authorNoMatch')}</div>
+                          )}
+                        </div>
+                        <div className="author-menu-foot">
+                          {authorEmpty && <span className="author-foot-note">{t(authorEmptyKey)}</span>}
+                          <span>
+                            {t('authorMenuHint')}
+                            {authorIndexScoped && ` · ${t('authorScopeNote')}`}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-              {/* Starred quick bar: one colored dot per favorite (lane colors,
-                  so it doubles as a legend), click = the starred view. It
-                  belongs to the ★ mode, so it hangs UNDER the ★ segment;
-                  inline between the pills it broke the three-way group
-                  apart (the user report). Over STAR_DOT_MAX the rest
-                  collapse into +N, which opens the manager where every
-                  star is listed. */}
-              {starDots.length > 0 && (
-                <div className="star-dots" role="group" aria-label={t('modeStarredTip')}>
-                  {starDots.map(b => (
-                    <button
-                      key={b.name}
-                      type="button"
-                      className="star-dot"
-                      style={{ background: b.color }}
-                      title={t('starDotTip', { name: b.name })}
-                      aria-label={t('starDotTip', { name: b.name })}
-                      onClick={() => setViewMode('starred')}
-                    />
-                  ))}
-                  {starredOverflow > 0 && (
-                    <button
-                      type="button"
-                      className="star-dot more"
-                      title={t('starMoreTip', { n: starredOverflow })}
-                      onClick={() => setShowAllTags(true)}
-                    >
-                      +{starredOverflow}
-                    </button>
-                  )}
-                </div>
-              )}
             </div>
             {/* Lane manager trigger: a BUTTON, not a text field -- the old
                 field-as-trigger made focus imply typing. The label carries
@@ -2394,6 +2740,7 @@ export default function RepoView({
               starredLanes={starredSet}
               onToggleStarLane={togglePin}
               onFoldLane={foldLane}
+              onFilterByAuthor={handleFilterByAuthor}
             />
             </div>
             {locateOpen && (

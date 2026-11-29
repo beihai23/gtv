@@ -8,6 +8,7 @@ import { LANE_HEIGHT } from '../inactive';
 import type { TraceRow, TraceBar, SedimentKind } from '../inactive';
 import { headToLaneTip, type ComparePair } from '../compare';
 import { collapsedRuns, type CollapsedRun } from '../collapse';
+import { collectAuthors, type Author } from '../authors';
 import { createDelayGate, step as delayGateStep, type DelayGate } from '../delaygate';
 import { saveViewport, loadViewport } from '../viewpersist';
 
@@ -140,10 +141,18 @@ interface TimelineProps {
   /** Lane chip hover × / lane menu "Fold": fold the lane into its sediment
    *  row -- pure display state, instant, session-only. */
   onFoldLane: (name: string) => void;
+  /** Lane menu "Only lanes by <author>": the author view mode with exactly
+   *  this commit author selected (RepoView owns the selection). */
+  onFilterByAuthor: (authorKey: string) => void;
 }
 
 const MINIMAP_W = 280;
 const MINIMAP_H = 170;
+
+/** Most authors a lane may carry for the lane menu to list them one by one
+ *  ("Only lanes by X"). Past it the lane is the trunk and everybody is on
+ *  it -- a row per teammate is a wall, not a shortcut. */
+const LANE_MENU_AUTHOR_MAX = 3;
 
 /** Neutral gray for commits no lane claims (lane_owner ""); visible on both
  *  themes, distinct from every lane color including main's blue. */
@@ -289,7 +298,7 @@ function xWindow(arr: { x0: number }[], maxSpan: number, x0: number, x1: number)
   return [wLo, lo];
 }
 
-export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, resetKey, active, onViewFromBranch, onRelatedBranch, compressed, showMergeLinks, showRefLabels, showAnnotations, patchLinks, fitSignal, headSignal, hasMore, dateRangeActive, loadingOlder, busy, onLoadOlder, focusCommit, hiddenIds, traceRows, traceBars, onExpandTraceGroup, traceGroupLabel, headBranch, headLaneHover, memberLanes, onCheckoutBranch, onCompareClick, compareBaseId, onComparePair, onCopyName, onCanvasClick, starredLanes, onToggleStarLane, onFoldLane }: TimelineProps) {
+export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, resetKey, active, onViewFromBranch, onRelatedBranch, compressed, showMergeLinks, showRefLabels, showAnnotations, patchLinks, fitSignal, headSignal, hasMore, dateRangeActive, loadingOlder, busy, onLoadOlder, focusCommit, hiddenIds, traceRows, traceBars, onExpandTraceGroup, traceGroupLabel, headBranch, headLaneHover, memberLanes, onCheckoutBranch, onCompareClick, compareBaseId, onComparePair, onCopyName, onCanvasClick, starredLanes, onToggleStarLane, onFoldLane, onFilterByAuthor }: TimelineProps) {
   const { t, theme, lang, hideRemotes } = useSettings();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -353,6 +362,15 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
 
   const commitMap = useMemo(() => new Map(data.commits.map(c => [c.id, c])), [data]);
   const branchColorMap = useMemo(() => new Map(data.branches.map(b => [b.name, b.color])), [data]);
+  // The open lane menu's "Only lanes by X" rows: the authors of the commits
+  // the lane owns, busiest first (authors.ts order). Computed only while a
+  // menu is open; an empty list hides the entries (tags, crowded trunks).
+  const laneMenuAuthors: Author[] = useMemo(() => {
+    const name = laneMenu?.lane.name;
+    if (!name || laneMenu.lane.is_tag) return [];
+    const idx = collectAuthors(data.commits.filter(c => c.lane_owner === name));
+    return idx.authors.length <= LANE_MENU_AUTHOR_MAX ? idx.authors : [];
+  }, [laneMenu, data]);
 
   // Unattributed commits (lane_owner "" — a ref-carrying stray from a branch
   // the panel deselected; see layout.rs fallback pass 1) ride the graph
@@ -2316,6 +2334,14 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
               {t('relatedOnly')}
             </button>
           )}
+          {/* "Only lanes by X": the author view mode keyed on this lane's
+              own authors (the pick is REPLACED, like relatedOnly). A lane
+              with no commits of its own, or a crowded trunk, lists none. */}
+          {laneMenuAuthors.map(a => (
+            <button key={a.key} onClick={() => { onFilterByAuthor(a.key); setLaneMenu(null); }}>
+              {t('filterByAuthor', { name: a.name })}
+            </button>
+          ))}
           {/* M3.1: real worktree checkout (tags are not checkout targets).
               The CURRENT branch's own lane is not special-cased either:
               checking it out is a git safe no-op (spec 5). Coexists with

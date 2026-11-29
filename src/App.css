@@ -971,40 +971,57 @@
   flex-shrink: 0;
 }
 
-/* Lens group: the view-mode trio as a CONNECTED segmented control with the
-   starred quick bar hanging below the ★ segment (two rows). The shared
-   border makes the three-way exclusivity readable at a glance -- three
-   independent pills read as three unrelated toggles (the user report).
+/* Lens group: the view modes as a CONNECTED segmented control (all / ★
+   starred / active / author), each narrowed mode's quick bar hanging below
+   its own segment. The shared border makes the exclusivity readable at a
+   glance -- independent pills read as unrelated toggles (the user report).
    Carries the minor separator (lighter than the major region borders):
    time axis | lane axis. */
 .lens-block {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
   flex-shrink: 0;
   padding-left: 10px;
   border-left: 1px solid var(--border);
 }
+/* The control is a GRID: one auto column per segment, the buttons in row 1
+   and the quick bars in row 2. Each bar is a grid item in its segment's
+   column (.lens-under-stars / -author set grid-column), so it tracks the
+   segment in every language with no hand-tuned offset. The pill's chrome
+   lives on the buttons themselves (radius on the two ends, borders all
+   round): the container can no longer clip with overflow:hidden, or it
+   would cut the second row and the author picker off. */
 .lens-seg {
-  display: inline-flex;
+  display: grid;
+  grid-template-columns: repeat(4, auto);
   align-items: center;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  overflow: hidden;
+  justify-content: start;
+  row-gap: 4px;
 }
 .lens-seg-btn {
-  height: 22px;
+  grid-row: 1;
+  /* The old 22px button inside a 1px-bordered pill, now in one box. */
+  height: 24px;
   padding: 0 12px;
   font-size: 11px;
-  border: none;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
   transition: background 0.15s, color 0.15s;
 }
+/* Pill outline + the separators between segments: one hairline, never a
+   doubled one, and the hover/active fill clipped by the end radii. */
+.lens-seg-btn:first-of-type {
+  border-left: 1px solid var(--border);
+  border-radius: 999px 0 0 999px;
+}
 .lens-seg-btn + .lens-seg-btn {
   border-left: 1px solid var(--border);
+}
+.lens-seg-btn:last-of-type {
+  border-right: 1px solid var(--border);
+  border-radius: 0 999px 999px 0;
 }
 .lens-seg-btn:hover {
   color: var(--text);
@@ -1022,9 +1039,221 @@
   background: transparent;
   color: var(--text-dim);
 }
-.lens-block .star-dots {
-  /* Under the ★ segment (second segment = ~one button in from the left). */
-  padding-left: 52px;
+/* A quick bar (grid row 2). width:0 on purpose: the bar hangs FROM its
+   segment and must never size it -- a long author chip would otherwise
+   widen the 作者 button to match. The content overflows to the right,
+   visibly; the padding lines it up with the segment's text. */
+.lens-under {
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 0;
+  min-width: 0;
+  padding-left: 12px;
+  white-space: nowrap;
+}
+.lens-under > * { flex-shrink: 0; }
+.lens-under-stars { grid-column: 2; }
+/* The author picker anchors to this cell (its containing block). */
+.lens-under-author { grid-column: 3; position: relative; }
+/* While the picker is open the cell holds the chip row's height even before
+   the first chip: a tick must not grow the header and slide the picker out
+   from under the cursor. The chips themselves step out of the way -- the
+   picker's own checks show the selection, and a chip top peeking over the
+   picker's edge reads as a glitch. */
+.lens-under-author.open { min-height: 18px; }
+.lens-under-author.open .author-chip,
+.lens-under-author.open .author-hint { visibility: hidden; }
+
+/* "Nothing of theirs in scope": the selection stands but keeps no lane
+   (a time range holding none of the author's commits). A dashed, muted
+   note where the chips are -- it explains a canvas that otherwise shows
+   only the survivors. Click reopens the picker. */
+.author-hint {
+  height: 18px;
+  padding: 0 8px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.author-hint:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+/* Author chips: the author mode's selection at rest, [name ×] per picked
+   author -- with the picker closed, the only place the view's "by whom" is
+   on show. */
+.author-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 2px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 11px;
+}
+.author-chip-name {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.author-chip-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.author-chip-x:hover {
+  color: var(--text);
+  background: rgba(var(--link-rgb), 0.25);
+}
+
+/* Author picker: the member menu's chrome, dropping from the 作者 cell --
+   4px below the cell's top, i.e. a fixed 8px under the pill whatever the
+   chips do. No backdrop of its own: the lens block sits in .header-chips'
+   stacking context, below any header-level backdrop, so one would cover
+   the picker it guards (RepoView closes it on an outside pointerdown). */
+.author-menu {
+  position: absolute;
+  top: 4px;
+  left: 0;
+  z-index: 61;
+  display: flex;
+  flex-direction: column;
+  width: 320px;
+  max-height: min(60vh, 440px);
+  padding: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 8px 32px var(--shadow);
+}
+/* .panel-search is laid out for the manager's row; here it is a column
+   child and must not grow. */
+.author-menu-search {
+  flex: none;
+  width: 100%;
+}
+.author-menu-list {
+  flex: 1;
+  min-height: 0;
+  margin-top: 6px;
+  overflow-y: auto;
+}
+/* Picker row: [check][initial] name / mail, counts at the end. Unlike the
+   manager rows it carries a visible check -- this list is long and sorted
+   by volume, so the picked authors must be findable at a glance. */
+.author-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  color: var(--text-dim);
+  cursor: pointer;
+  user-select: none;
+}
+.author-row:hover,
+.author-row.hl {
+  background: var(--bg-input);
+  color: var(--text);
+}
+.author-row-box {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border: 1px solid var(--text-faint);
+  border-radius: 3px;
+  color: var(--on-link);
+  font-size: 10px;
+  line-height: 1;
+}
+.author-row.sel .author-row-box {
+  background: var(--link);
+  border-color: var(--link);
+}
+/* Neutral badge, not a color per author: the lane palette is the only
+   place color means identity on this canvas. */
+.author-row-avatar {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--bg-input);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+}
+.author-row-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.author-row-name {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.author-row-email {
+  font-size: 10px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.author-row-counts {
+  flex-shrink: 0;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.author-menu-empty {
+  padding: 20px 8px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.author-menu-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 6px;
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--border);
+  color: var(--text-faint);
+  font-size: 10px;
+}
+/* The "nothing in scope" note leads the footer on its own line, one step
+   louder than the hints around it: it explains the canvas. */
+.author-foot-note {
+  flex-basis: 100%;
+  color: var(--text-dim);
 }
 
 /* Collapsed view-options menu. The anchor is position:relative so the

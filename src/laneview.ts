@@ -8,7 +8,7 @@
 
 import type { BranchLane } from './types';
 
-export type LaneViewMode = 'all' | 'starred' | 'active';
+export type LaneViewMode = 'all' | 'starred' | 'active' | 'author';
 
 /** How many lanes the `active` mode keeps (most recent activity first). */
 export const ACTIVE_MODE_SIZE = 5;
@@ -17,6 +17,10 @@ export const ACTIVE_MODE_SIZE = 5;
  *  - 'all' folds nothing.
  *  - 'starred' folds every alive lane that is not starred.
  *  - 'active' keeps the ACTIVE_MODE_SIZE most recently active lanes.
+ *  - 'author' keeps the lanes carrying a commit by a selected author
+ *    (`authorLanes`, built by authors.ts from the loaded commits).
+ *  - Stars survive every narrowed mode: a star means "at hand", so neither
+ *    the activity cut nor an author filter may fold it.
  *  - HEAD's lane always survives (you are here; hiding "here" is hostile).
  *  - `restored` (lanes the user manually re-opened; in the starred mode the
  *    caller also passes the stars themselves so starred DEAD lanes surface)
@@ -30,6 +34,7 @@ export function modeHiddenLanes(
   headBranch: string | null,
   activityOf: (name: string) => number,
   restored: ReadonlySet<string>,
+  authorLanes: ReadonlySet<string>,
 ): Set<string> {
   const hidden = new Set<string>();
   if (mode === 'all') return hidden;
@@ -41,6 +46,8 @@ export function modeHiddenLanes(
       .sort((a, b) => activityOf(b.name) - activityOf(a.name))
       .slice(0, ACTIVE_MODE_SIZE);
     for (const l of top) keep.add(l.name);
+  } else if (mode === 'author') {
+    for (const l of authorLanes) keep.add(l);
   }
 
   for (const l of aliveLanes) {
