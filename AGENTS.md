@@ -217,18 +217,6 @@ src/
   delaygate.ts    delay-gate state machine for busy indicators (350ms show-up
                   delay + 500ms minimum show, pure step(gate, busy, now));
                   Timeline's useDelayedBusy wraps it with setTimeout
-  edgeflow.ts     pure geometry behind the edge flow markers: flowDirAtChild
-                  computes the unit direction code arrives at the child
-                  commit off the SAME bezier tangents the Timeline's router
-                  authors (diag routes arrive at 45° sign vectors, elbow
-                  routes horizontally into a fork's first commit /
-                  vertically into a merge commit), arrowAtChild/arrowPoints
-                  build the child-end arrowhead (tip r+2 outside the node
-                  rim), arrowAlpha gates glyphs by on-screen size (drop
-                  below 2.5 CSS px, fade to 4.5), hexToRgba feeds the
-                  parent->child fade gradient stops. Code flows parent ->
-                  child everywhere — the same convention as the edge-click
-                  overlay's marching dots
   laneview.ts     lane view modes (the map model): modeHiddenLanes computes
                   the DISPLAY-level exclusion set for the header modes (all /
                   ★ starred / active top-N / author) — HEAD's lane, starred
@@ -351,20 +339,30 @@ src/
                                 draw's d3 zoom listeners (svg.on('.zoom',
                                 null)) so redraws never stack gesture
                                 handlers.
-                                Edge flow style (edgeflow.ts): cross-lane
-                                connectors (Branch/Merge) stroke as an alpha
-                                gradient — faint at the parent they come from,
-                                full strength at the child they land in —
-                                built once per model rebuild in scene
-                                coordinates (valid under any pan/zoom CTM),
-                                plus a child-end arrowhead oriented off the
-                                route's real bezier tangents (never the chord
-                                slope); arrows drop out below 2.5 CSS screen
-                                px so overview zoom stays dot-clean; Direct
-                                edges stay flat (they ride the lane bar in
-                                the same color) and a hot edge stays solid
-                                under its marching-dot overlay; patch links
-                                (cherry-pick/rebase) carry the same arrows.
+                                Edge flow style: the connectors themselves
+                                stay clean solid strokes (NO per-edge
+                                decoration — arrows/tapers/gradients turn a
+                                dense long-span repo into confetti; user
+                                decision 2026-12-31 after rejecting the
+                                decorated version). Direction is carried by
+                                a drifting dash overlay: short --edge-flow
+                                ticks glide along every Branch/Merge
+                                connector parent -> child (sign keyed off
+                                each path's authoring direction — fork paths
+                                are authored parent->child, merge/direct
+                                child->parent), 16 scene px/s on a [3, 13]
+                                dash. Zero static ink — the resting frame is
+                                the plain graph — and motion reads at any
+                                distance/density, which no glyph achieves.
+                                The overlay runs on a ~30fps rAF ticker that
+                                repaints via the draw-assigned paintRef
+                                (never rebuilds the scene); it stops on the
+                                View-menu "流向动画" toggle (gtv_flow_anim,
+                                default on, App-owned like showTags), the OS
+                                prefers-reduced-motion setting, and rAF's
+                                own pause while the webview is hidden. Click
+                                an edge for the same direction as marching
+                                dots (--edge-hot overlay).
                                 Label system: fork/merge 🌱/🔀 annotations are
                                 off by default (view-menu toggle, hover tooltip
                                 recalls them); a merge whose source lane is
@@ -469,8 +467,7 @@ npm install                 # frontend deps (also pulls @tauri-apps/cli)
 npm run tauri dev           # run the full desktop app (vite dev server + Rust)
 npm run build               # typecheck (tsc) + vite production build → dist/
 npm run tauri build         # produce a bundled desktop app
-npm test                    # frontend pure-function tests (vitest, src/*.test.ts),
-                            # 255 cases across 25 files
+npm test                    # frontend pure-function tests (vitest, src/*.test.ts)
 
 cd src-tauri
 cargo test                  # ALL tests: pure layout tests + tour-repo benchmark
@@ -482,7 +479,7 @@ cargo run --example dump_json -- /path/to/repo > public/mock-data.json
 There is no CI, no linter config, and no formatter config beyond the defaults.
 TypeScript is the gate on the frontend (`npm run build` runs `tsc` with `strict`,
 `noUnusedLocals`, `noUnusedParameters`). Frontend pure-function tests use vitest
-(`npm test`, 255 cases across 25 files, 4 skipped: `src/inactive.test.ts`,
+(`npm test`, 235 cases across 24 files, 4 skipped: `src/inactive.test.ts`,
 `src/laneview.test.ts`, `src/laneview.pipeline.test.ts`,
 `src/authors.test.ts`,
 `src/locate.test.ts`, `src/related.test.ts`, `src/daterange.test.ts`,
@@ -490,7 +487,6 @@ TypeScript is the gate on the frontend (`npm run build` runs `tsc` with `strict`
 `src/terminalSize.test.ts`, `src/detailSize.test.ts`,
 `src/compare.test.ts`, `src/collapse.test.ts`, `src/tabs.test.ts`,
 `src/filetree.test.ts`, `src/diffparse.test.ts`, `src/delaygate.test.ts`,
-`src/edgeflow.test.ts`,
 `src/components/minimap.test.ts`, plus the vscode-gtv engine/e2e files —
 `vscode-gtv/src/engine/worktree.test.ts` includes the repo-missing
 watcher cases and `vscode-gtv/src/engine/refresh.test.ts` pins the
@@ -561,8 +557,9 @@ testing lives in Rust.
   (the old `gtv_branch_sel` inclusion snapshot locked newer branches out of
   the view) -- it is session-only, starts full, and a refresh UNIONS
   branches that appeared meanwhile. Global (not per-repo) UI prefs:
-  `gtv_details_width` (detailSize.ts) and `gtv_term_height`
-  (terminalSize.ts).
+  `gtv_details_width` (detailSize.ts), `gtv_term_height`
+  (terminalSize.ts) and `gtv_flow_anim` (the View-menu flow-dash drift
+  toggle, App-owned like showTags).
 - Language: code comments, README, and this file are English; the design docs in
   `docs/` (roadmap.md, design-v2.md, gmaster-research.md) are written in Chinese.
   Match the language of the file you are editing.

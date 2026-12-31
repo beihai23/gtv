@@ -86,52 +86,35 @@ const LEGEND: HelpSection = {
     },
     {
       art: sw(<>
-        <defs>
-          <linearGradient id="legend-fork" x1="40" y1="6" x2="58" y2="17" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stopColor="#E91E63" stopOpacity="0.3" />
-            <stop offset="1" stopColor="#E91E63" />
-          </linearGradient>
-        </defs>
         <line x1="2" y1="6" x2="40" y2="6" stroke="#4A90D9" stroke-width="2.5" />
         <circle cx="40" cy="6" r="4" fill="#4A90D9" />
-        <path d="M 40 6 L 40 12 Q 40 17 46 17 L 54 17" fill="none" stroke="url(#legend-fork)" stroke-width="1.8" />
-        <polygon points="60,17 54,14.8 54,19.2" fill="#E91E63" />
-        <circle cx="64" cy="17" r="4" fill="#E91E63" />
+        <path d="M 40 6 L 40 12 Q 40 17 46 17 L 58 17" fill="none" stroke="#E91E63" stroke-width="1.8" />
+        <circle cx="63" cy="17" r="4" fill="#E91E63" />
       </>),
-      zh: '圆角折线 = 一条分支在这里诞生(分叉点):代码从父泳道的分叉提交流向子泳道的首提交,箭头指进去。',
-      en: 'A rounded elbow = a branch is born here (fork point): code flows from the fork commit on the parent lane into the child lane\'s first commit — the arrow points into it.',
+      zh: '圆角折线 = 一条分支在这里诞生(分叉点):子泳道的首提交通过它连回父泳道的分叉提交。',
+      en: 'A rounded elbow = a branch is born here (fork point), connecting the child lane\'s first commit back to the fork commit on its parent lane.',
     },
     {
       art: sw(<>
-        <defs>
-          <linearGradient id="legend-merge" x1="38" y1="17" x2="58" y2="8" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stopColor="#E91E63" stopOpacity="0.3" />
-            <stop offset="1" stopColor="#E91E63" />
-          </linearGradient>
-        </defs>
         <line x1="2" y1="17" x2="40" y2="17" stroke="#E91E63" stroke-width="2.5" />
         <circle cx="38" cy="17" r="4" fill="#E91E63" />
-        <path d="M 38 17 Q 52 17 56 9" fill="none" stroke="url(#legend-merge)" stroke-width="1.3" />
-        <polygon points="60,6 54.6,6.9 57.6,11.4" fill="#E91E63" />
+        <path d="M 38 17 Q 52 17 57 9" fill="none" stroke="#E91E63" stroke-width="1.3" />
         <line x1="56" y1="6" x2="70" y2="6" stroke="#4A90D9" stroke-width="2.5" />
         <circle cx="62" cy="6" r="4" fill="#4A90D9" />
       </>),
-      zh: '渐亮的曲线 = 合并:该泳道的代码被合入目标泳道,箭头指向接纳它的合并提交。',
-      en: 'A brightening curve = a merge: this lane\'s code was merged into the target lane above — the arrow points at the merge commit that took it.',
+      zh: '细曲线 = 合并:该泳道的代码被合入了上方的目标泳道。',
+      en: 'A thin curve = a merge: this lane\'s code was merged into the target lane above.',
     },
     {
       art: sw(<>
-        <defs>
-          <linearGradient id="legend-flow" x1="6" y1="11" x2="66" y2="11" gradientUnits="userSpaceOnUse">
-            <stop offset="0" stopColor="#4A90D9" stopOpacity="0.25" />
-            <stop offset="1" stopColor="#4A90D9" />
-          </linearGradient>
-        </defs>
-        <line x1="6" y1="11" x2="60" y2="11" stroke="url(#legend-flow)" stroke-width="2.5" />
-        <polygon points="68,11 60,7.6 60,14.4" fill="#4A90D9" />
+        <line x1="4" y1="11" x2="68" y2="11" stroke="#4A90D9" stroke-width="2.5" />
+        <line x1="8" y1="11" x2="12" y2="11" stroke="#FFF3C4" stroke-width="2.5" stroke-linecap="round" />
+        <line x1="24" y1="11" x2="28" y2="11" stroke="#FFF3C4" stroke-width="2.5" stroke-linecap="round" />
+        <line x1="40" y1="11" x2="44" y2="11" stroke="#FFF3C4" stroke-width="2.5" stroke-linecap="round" />
+        <line x1="56" y1="11" x2="60" y2="11" stroke="#FFF3C4" stroke-width="2.5" stroke-linecap="round" />
       </>),
-      zh: '连线方向 = 代码流动方向:渐淡的一端是来源(父提交),渐亮 + 箭头的一端是去向(子提交)。',
-      en: 'Connector direction = code-flow direction: the fading end is where code comes FROM (the parent), the bright end + arrowhead is where it LANDS (the child).',
+      zh: '连线上的浅色短线缓缓流向子提交 = 代码流动方向(父提交 → 子提交);View 菜单可关闭动画。',
+      en: 'The pale ticks drifting along a connector toward the child commit = the code-flow direction (parent -> child); the View menu turns the animation off.',
     },
     {
       art: sw(<><line x1="8" y1="2" x2="8" y2="20" stroke="#a06a3a" stroke-dasharray="3 3" /><text x="14" y="15" font-size="9" fill="#a06a3a">// 45d</text><line x1="52" y1="2" x2="52" y2="20" stroke="#a06a3a" stroke-dasharray="3 3" /></>),

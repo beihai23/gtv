@@ -11,7 +11,6 @@ import { collapsedRuns, type CollapsedRun } from '../collapse';
 import { collectAuthors, type Author } from '../authors';
 import { createDelayGate, step as delayGateStep, type DelayGate } from '../delaygate';
 import { saveViewport, loadViewport } from '../viewpersist';
-import { flowDirAtChild, arrowAtChild, arrowPoints, arrowAlpha, hexToRgba, type FlowArrow } from '../edgeflow';
 
 /** A busy indicator must hold off for a beat (sub-frame async waits never
  *  flash it) and, once visible, stay long enough to read as a state rather
@@ -65,6 +64,9 @@ interface TimelineProps {
   /** View options lifted to the app header. */
   compressed: boolean;
   showMergeLinks: boolean;
+  /** Flow-dash drift on cross-lane connectors (View-menu toggle, persisted
+   *  in App; reduced-motion also disables it). Off = a fully static graph. */
+  flowAnim: boolean;
   showRefLabels: boolean;
   /** Fork/merge name annotations (🌱/🔀) on the graph; off by default —
    *  the hover tooltip carries the same names instead. */
@@ -223,15 +225,12 @@ interface EdgeEntry {
   from: string;
   to: string;
   color: string;
-  /** Paint style for the stroke: the flat lane color, or — on the cross-lane
-   *  connectors — a parent->child alpha gradient whose faint tail reads as
-   *  "code arrives here". Arrows still fill with the flat color. */
-  stroke: string | CanvasGradient;
   width: number;
   opacity: number;
-  /** Child-end arrowhead (parent -> child flow). Null on Direct edges —
-   *  they ride their lane bar in the same color and would only add noise. */
-  arrow: FlowArrow | null;
+  /** Dash-drift sign for the flow overlay: +1 shifts the drifting ticks
+   *  toward the path start, -1 toward the end — the flow (parent -> child)
+   *  in each path's authored direction. */
+  flowSign: 1 | -1;
   x0: number;
   x1: number;
   y0: number;
@@ -272,7 +271,7 @@ interface CanvasModel {
   laneBars: LaneBarEntry[];
   laneBarByLane: Map<number, LaneBarEntry>;
   traceBars: { y: number; x1: number; x2: number; color: string }[];
-  patchLinks: { p: Path2D; color: string; arrow: FlowArrow | null }[];
+  patchLinks: { p: Path2D; color: string }[];
   edges: EdgeEntry[];
   edgeMaxSpan: number;
   nodes: NodeEntry[];
@@ -306,7 +305,7 @@ function xWindow(arr: { x0: number }[], maxSpan: number, x0: number, x1: number)
   return [wLo, lo];
 }
 
-export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, resetKey, active, onViewFromBranch, onRelatedBranch, compressed, showMergeLinks, showRefLabels, showAnnotations, patchLinks, fitSignal, headSignal, hasMore, dateRangeActive, loadingOlder, busy, onLoadOlder, focusCommit, hiddenIds, traceRows, traceBars, onExpandTraceGroup, traceGroupLabel, headBranch, headLaneHover, memberLanes, onCheckoutBranch, onCompareClick, compareBaseId, onComparePair, onCopyName, onCanvasClick, starredLanes, onToggleStarLane, onFoldLane, onFilterByAuthor }: TimelineProps) {
+export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, resetKey, active, onViewFromBranch, onRelatedBranch, compressed, showMergeLinks, showRefLabels, showAnnotations, patchLinks, fitSignal, headSignal, hasMore, dateRangeActive, loadingOlder, busy, onLoadOlder, focusCommit, hiddenIds, traceRows, traceBars, onExpandTraceGroup, traceGroupLabel, headBranch, headLaneHover, memberLanes, onCheckoutBranch, onCompareClick, compareBaseId, onComparePair, onCopyName, onCanvasClick, starredLanes, onToggleStarLane, onFoldLane, onFilterByAuthor, flowAnim }: TimelineProps) {
   const { t, theme, lang, hideRemotes } = useSettings();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -315,6 +314,11 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
   const laneRailRef = useRef<HTMLDivElement>(null);
   const transformRef = useRef(d3.zoomIdentity);
   const resetKeyRef = useRef(-1);
+  /** Flow-dash drift: the View toggle (mirrored for paint(), which runs
+   *  inside draw()'s closure) and the tick phase the rAF ticker advances. */
+  const flowAnimRef = useRef(flowAnim);
+  const flowPhaseRef = useRef(0);
+  const paintRef = useRef<(() => void) | null>(null);
   /** Previous frame's data — viewport anchoring across pagination relayouts. */
   const prevDataRef = useRef<GitData | null>(null);
   const [hoveredCommit, setHoveredCommit] = useState<CommitNode | null>(null);
@@ -394,6 +398,37 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
     setLaneMenu(null);
     setEdgeHighlight(null);
   }, [resetKey]);
+
+  // Flow-dash drift ticker: repaints the canvas at ~30fps so the connector
+  // ticks glide parent -> child. Motion is the one direction cue that adds
+  // NO static ink — the resting frame is the plain graph — and it reads at
+  // any distance and any lane density, which no per-edge glyph achieves on
+  // a 100-lane repo. The cost is bounded four ways: rAF self-pauses while
+  // the webview is hidden; the OS reduced-motion setting or the View-menu
+  // toggle stops it outright (idle then never repaints, exactly as before);
+  // frames cap at ~30fps; and each frame is the culled visible-window
+  // paint, not a scene rebuild.
+  useEffect(() => {
+    flowAnimRef.current = flowAnim;
+  }, [flowAnim]);
+  useEffect(() => {
+    if (!flowAnim) return;
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    let raf = 0;
+    let last = 0;
+    const tick = (now: number) => {
+      raf = requestAnimationFrame(tick);
+      if (now - last < 33) return; // ~30fps cap
+      last = now;
+      // 16 scene px/s along a [3, 13] dash (16 px cycle): one full cycle per
+      // second, so the wrap is seamless and the drift reads as a calm
+      // current, not ants.
+      flowPhaseRef.current = ((now / 1000) * 16) % 16;
+      paintRef.current?.();
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [flowAnim]);
 
   // Header-pill hover reaches into the lane-focus machinery: hovering the
   // position pill flashes the checked-out lane (dims all others) with no
@@ -482,9 +517,6 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       cv.width = Math.max(1, Math.round(width * dpr));
       cv.height = Math.max(1, Math.round(height * dpr));
     }
-    // One context instance per canvas: the flow-fade gradients built below
-    // in scene coordinates stay valid for every paint()'s pan/zoom transform.
-    const g2d = cv?.getContext('2d') ?? null;
 
     // --- current-lane band ----------------------------------------------------
     // "You are here" extended from a point (the HEAD node's green ring) to
@@ -599,8 +631,8 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
     // and the control x's stay strictly between the endpoints (k is capped
     // at 45% of |dx|), so x(t) is monotone: the eye can always tell which
     // commit came first. Authored direction is unchanged per edge type —
-    // the click overlay's dot march and edgeflow.ts's flow-direction read
-    // both key off it. Time-inverted pairs
+    // the click overlay's dot march and the flow-dash drift both key off
+    // it. Time-inverted pairs
     // (rebase/amend clock skew, dx < 0) get the mirrored shape: the line
     // trending backward is then the TRUTH about the data.
     const diagCurve = (x1: number, y1: number, x2: number, y2: number): string => {
@@ -625,22 +657,12 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       const k = Math.min(Math.abs(dx), Math.abs(dy)) * 0.5;
       return `M ${x1} ${y1} C ${x1} ${y1 + Math.sign(dy) * k}, ${x2 - Math.sign(dx) * k} ${y2}, ${x2} ${y2}`;
     };
-    // edgeRoute: the drawable path PLUS the unit direction the code flow
-    // arrives at the child commit (parent -> child — the convention the
-    // click overlay's marching dots follow). The direction reads off the
-    // SAME tangents each route authors (edgeflow.ts), so the arrowhead can
-    // never disagree with the curve it rides: diag routes arrive at 45°
-    // (sign vector, not chord slope), elbow routes vertically into a merge
-    // commit / horizontally into a fork's first commit.
-    const edgeRoute = (d: CommitEdge): { path: string; flow: ReturnType<typeof flowDirAtChild> } | null => {
+    const edgePath = (d: CommitEdge): string => {
       const from = commitMap.get(d.from);
       const to = commitMap.get(d.to);
-      if (!from || !to) return null;
+      if (!from || !to) return '';
       if (d.edge_type === 'Direct') {
-        return {
-          path: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
-          flow: flowDirAtChild('chord', from.x, from.y, to.x, to.y),
-        };
+        return `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
       }
       if (d.edge_type === 'Merge') {
         // Merge link: mirrored fork routing — climb out of the merged lane's
@@ -651,15 +673,9 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
         const span = laneSpan.get(to.lane);
         const laneEndsAtParent = !!span && to.x >= span.max - 0.5;
         if (to.x <= from.x && laneEndsAtParent) {
-          return {
-            path: elbowVH(from.x, from.y, to.x, to.y),
-            flow: flowDirAtChild('vertical', from.x, from.y, to.x, to.y),
-          };
+          return elbowVH(from.x, from.y, to.x, to.y);
         }
-        return {
-          path: diagCurve(from.x, from.y, to.x, to.y),
-          flow: flowDirAtChild('diag45', from.x, from.y, to.x, to.y),
-        };
+        return diagCurve(from.x, from.y, to.x, to.y);
       }
       // fork (Branch): drop out of the fork-point commit (time-aligned with
       // the commit the branch was born at), then glide right into the child
@@ -669,17 +685,11 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       const span = laneSpan.get(from.lane);
       const laneBornAtChild = !!span && from.x <= span.min + 0.5;
       if (to.x <= from.x && laneBornAtChild) {
-        return {
-          path: elbowVH(to.x, to.y, from.x, from.y),
-          flow: flowDirAtChild('horizontal', from.x, from.y, to.x, to.y),
-        };
+        return elbowVH(to.x, to.y, from.x, from.y);
       }
       // Time-inverted fork (child commit timestamps earlier than the fork
       // commit — rebase/amend artifacts) or displaced lane birth.
-      return {
-        path: diagCurve(to.x, to.y, from.x, from.y),
-        flow: flowDirAtChild('diag45', from.x, from.y, to.x, to.y),
-      };
+      return diagCurve(to.x, to.y, from.x, from.y);
     };
     const isHotEdge = (d: { from: string; to: string }) =>
       edgeHighlight !== null && edgeHighlight.from === d.from && edgeHighlight.to === d.to;
@@ -687,8 +697,9 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
     for (const d of visibleEdges) {
       const from = commitMap.get(d.from);
       const to = commitMap.get(d.to);
-      const route = edgeRoute(d);
-      if (!route || !from || !to) continue; // dangling edge datum: undrawable, unhittable
+      if (!from || !to) continue; // dangling edge datum: undrawable, unhittable
+      const dStr = edgePath(d);
+      if (!dStr) continue;
       const hot = isHotEdge(d);
       const color = hot ? cssVar('--edge-hot', '#FFD166')
         : ownerColor(from.lane_owner);
@@ -703,32 +714,20 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       } else {
         opacity = dimOthers(from.lane_owner) ? 0.08 : (d.edge_type === 'Merge' ? 0.7 : 0.9);
       }
-      // Flow fade: the cross-lane connectors stroke as an alpha gradient —
-      // faint at the parent (where the code comes FROM) to full strength at
-      // the child (where it LANDS) — so brightness itself carries the
-      // direction, with the child-end arrowhead making it explicit. Direct
-      // edges stay flat (they ride the lane bar in the same color anyway),
-      // and a hot edge stays solid under its marching-dot overlay.
-      let stroke: string | CanvasGradient = color;
-      if (!hot && d.edge_type !== 'Direct' && g2d) {
-        const grad = g2d.createLinearGradient(to.x, to.y, from.x, from.y);
-        grad.addColorStop(0, hexToRgba(color, 0.3));
-        grad.addColorStop(1, color);
-        stroke = grad;
-      }
       model.edges.push({
-        p: new Path2D(route.path),
-        d: route.path,
+        p: new Path2D(dStr),
+        d: dStr,
         type: d.edge_type,
         from: d.from,
         to: d.to,
         color,
-        stroke,
         width,
         opacity,
-        arrow: d.edge_type === 'Direct'
-          ? null
-          : arrowAtChild(from.x, from.y, nodeRadius(from), route.flow, width),
+        // Dash drift keys off each path's AUTHORING direction (unchanged per
+        // edge type): fork paths start at the parent, merge/direct paths at
+        // the child — so a decreasing offset carries Branch ticks
+        // parent->child and an increasing one carries the rest the same way.
+        flowSign: d.edge_type === 'Branch' ? -1 : 1,
         x0: Math.min(from.x, to.x),
         x1: Math.max(from.x, to.x),
         y0: Math.min(from.y, to.y),
@@ -750,11 +749,9 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       const b = commitMap.get(l.to);
       if (!a || !b) continue;
       const [p, q] = a.x <= b.x ? [a, b] : [b, a];
-      const flow = flowDirAtChild('diag45', q.x, q.y, p.x, p.y);
       model.patchLinks.push({
         p: new Path2D(diagCurve(p.x, p.y, q.x, q.y)),
         color: l.kind === 'rebase' ? cssVar('--patch-rebase', '#26C6DA') : cssVar('--patch-cherry', '#FFA726'),
-        arrow: arrowAtChild(q.x, q.y, nodeRadius(q), flow, 1.5),
       });
     }
 
@@ -1261,6 +1258,8 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       if (!ctx) return;
       const dpr = window.devicePixelRatio || 1;
       const t = transformRef.current;
+      const flowDrift = flowAnimRef.current;
+      const flowPhase = flowPhaseRef.current;
       const w = cv.width / dpr;
       const h = cv.height / dpr;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1279,24 +1278,6 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       // where the old SVG strokes antialiased to ~1px. Clamp every stroke and
       // the node radius to a 1 CSS-px screen floor.
       const hair = 1 / t.k;
-      // Shared child-end flow-arrowhead painter. Drops out (and fades in)
-      // by on-screen size so overview zoom — where an edge is shorter than
-      // the glyph itself — stays dot-clean instead of sprouting sub-pixel
-      // triangles; the fill uses the flat edge color, never the gradient.
-      const paintArrow = (a: FlowArrow, color: string, alpha: number) => {
-        const fade = arrowAlpha(a.s, t.k);
-        if (fade <= 0) return;
-        if (a.x < vx0 - a.s || a.x > vx1 + a.s || a.y < vy0 - a.s || a.y > vy1 + a.s) return;
-        const [tip, p1, p2] = arrowPoints(a);
-        ctx.globalAlpha = alpha * fade;
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.moveTo(tip.x, tip.y);
-        ctx.lineTo(p1.x, p1.y);
-        ctx.lineTo(p2.x, p2.y);
-        ctx.closePath();
-        ctx.fill();
-      };
       // gap breaks
       ctx.globalAlpha = 0.35;
       ctx.strokeStyle = cssVar('--gap-break', '#a06a3a');
@@ -1352,29 +1333,41 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
         ctx.strokeStyle = pl.color;
         ctx.stroke(pl.p);
       }
-      // patch-link flow arrows: original -> copy, same child-end convention
-      ctx.setLineDash([]);
-      for (const pl of m.patchLinks) {
-        if (pl.arrow) paintArrow(pl.arrow, pl.color, 0.75);
-      }
-      // edges
+      // edges: solid strokes in the lane color, exactly as before — the
+      // flow direction is carried by the drifting tick overlay below, not
+      // by any static per-edge decoration.
       ctx.setLineDash([]);
       const [eLo, eHi] = xWindow(m.edges, m.edgeMaxSpan, vx0, vx1);
       for (let i = eLo; i < eHi; i++) {
         const e = m.edges[i];
         if (e.y1 < vy0 || e.y0 > vy1) continue;
         ctx.globalAlpha = e.opacity;
-        ctx.strokeStyle = e.stroke;
+        ctx.strokeStyle = e.color;
         ctx.lineWidth = Math.max(e.width, hair);
         ctx.stroke(e.p);
       }
-      // flow arrowheads: painted after every stroke so a crossing edge can
-      // never bury one (nodes, painted next, still cap the tips)
-      for (let i = eLo; i < eHi; i++) {
-        const e = m.edges[i];
-        if (!e.arrow) continue;
-        if (e.y1 < vy0 || e.y0 > vy1) continue;
-        paintArrow(e.arrow, e.color, e.opacity);
+      // flow drift: short ticks gliding along every cross-lane connector in
+      // the direction the code flows (parent -> child, the same convention
+      // the click overlay's marching dots follow). Zero static ink — the
+      // resting frame is the plain graph; direction lives in time, which
+      // reads at any distance and any density. Only the branch/merge layer
+      // animates (Direct edges ride their lane bars, invisible); tick color
+      // is the theme's --edge-flow so it stays legible on every palette.
+      if (flowDrift) {
+        ctx.setLineDash([3, 13]);
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = cssVar('--edge-flow', '#FFF3C4');
+        for (let i = eLo; i < eHi; i++) {
+          const e = m.edges[i];
+          if (e.type === 'Direct') continue;
+          if (e.y1 < vy0 || e.y0 > vy1) continue;
+          ctx.globalAlpha = e.opacity * 0.5;
+          ctx.lineWidth = Math.max(e.width, hair);
+          ctx.lineDashOffset = e.flowSign * flowPhase;
+          ctx.stroke(e.p);
+        }
+        ctx.setLineDash([]);
+        ctx.lineDashOffset = 0;
       }
       // nodes
       ctx.lineCap = 'butt';
@@ -2016,7 +2009,9 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
     prevDataRef.current = data;
     minimapViewport();
     // First paint of this scene (a camera restore also fires the zoom
-    // handler, but an unchanged transform must not rely on that).
+    // handler, but an unchanged transform must not rely on that). The paint
+    // handle also feeds the flow-drift ticker, which repaints between draws.
+    paintRef.current = paint;
     paint();
     cullOverlay();
   }, [data, viewKey, onCommitClick, selectedCommitId, resetKey, active, compressed, showMergeLinks, showRefLabels, showAnnotations, patchLinks, focusedLane, expandedLanes, collapseRunData, visibleCommits, commitMap, branchColorMap, edgeHighlight, theme, lang, t, hasMore, dateRangeActive, loadingOlder, onLoadOlder, hiddenIds, traceRows, traceBars, onExpandTraceGroup, traceGroupLabel, hideRemotes, headBranch, memberLanes, onCompareClick, compareBaseId, starredLanes, onFoldLane, centerOn]);

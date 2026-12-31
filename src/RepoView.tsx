@@ -71,6 +71,8 @@ interface RepoViewProps {
   setCompressed: Dispatch<SetStateAction<boolean>>;
   showMergeLinks: boolean;
   setShowMergeLinks: Dispatch<SetStateAction<boolean>>;
+  flowAnim: boolean;
+  toggleFlowAnim: () => void;
   showRefLabels: boolean;
   setShowRefLabels: Dispatch<SetStateAction<boolean>>;
   showAnnotations: boolean;
@@ -139,6 +141,8 @@ export default function RepoView({
   setCompressed,
   showMergeLinks,
   setShowMergeLinks,
+  flowAnim,
+  toggleFlowAnim,
   showRefLabels,
   setShowRefLabels,
   showAnnotations,
@@ -1963,7 +1967,8 @@ export default function RepoView({
     (showRefLabels ? 0 : 1) +
     (showAnnotations ? 1 : 0) +
     (showPatchLinks ? 1 : 0) +
-    (hideRemotes ? 1 : 0);
+    (hideRemotes ? 1 : 0) +
+    (flowAnim ? 0 : 1);
 
   return (
     <>
@@ -2493,6 +2498,19 @@ export default function RepoView({
                           type="checkbox"
                           role="switch"
                           className="switch"
+                          checked={flowAnim}
+                          onChange={() => toggleFlowAnim()}
+                        />
+                        <span className="view-menu-text">
+                          <span className="view-menu-label">{t('flowAnim')}</span>
+                          <span className="view-menu-desc">{t('flowAnimTip')}</span>
+                        </span>
+                      </label>
+                      <label className="view-menu-item">
+                        <input
+                          type="checkbox"
+                          role="switch"
+                          className="switch"
                           checked={showRefLabels}
                           onChange={() => setShowRefLabels(v => !v)}
                         />
@@ -2709,6 +2727,7 @@ export default function RepoView({
               onRelatedBranch={handleRelatedBranch}
               compressed={compressed}
               showMergeLinks={showMergeLinks}
+              flowAnim={flowAnim}
               showRefLabels={showRefLabels}
               showAnnotations={showAnnotations}
               patchLinks={showPatchLinks ? patchLinks : NO_LINKS}

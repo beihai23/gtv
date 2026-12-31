@@ -25,6 +25,7 @@ import { useSettings } from './settings';
 import type { GitData, OpenedRepo, RepoChanged, WorktreeMember } from './types';
 
 const SHOW_TAGS_KEY = 'gtv_show_tags';
+const FLOW_ANIM_KEY = 'gtv_flow_anim';
 
 // Caught values are `unknown`; the issue-report ring buffer wants the message.
 function errText(err: unknown): string {
@@ -70,6 +71,16 @@ function App() {
   const [showMergeLinks, setShowMergeLinks] = useState(true);
   const [showRefLabels, setShowRefLabels] = useState(true);
   const [showAnnotations, setShowAnnotations] = useState(false);
+  // Flow-dash drift on cross-lane connectors: the direction cue that adds
+  // no static ink. Persisted like showTags (default on; off = fully static
+  // graph, and the OS reduced-motion setting wins over both).
+  const [flowAnim, setFlowAnim] = useState(() => localStorage.getItem(FLOW_ANIM_KEY) !== '0');
+  const toggleFlowAnim = useCallback(() => {
+    setFlowAnim(v => {
+      localStorage.setItem(FLOW_ANIM_KEY, v ? '0' : '1');
+      return !v;
+    });
+  }, []);
 
   // --- Tab shell state ---
   const [tabs, setTabs] = useState<TabInfo[]>([]);
@@ -655,6 +666,8 @@ function App() {
               setCompressed={setCompressed}
               showMergeLinks={showMergeLinks}
               setShowMergeLinks={setShowMergeLinks}
+              flowAnim={flowAnim}
+              toggleFlowAnim={toggleFlowAnim}
               showRefLabels={showRefLabels}
               setShowRefLabels={setShowRefLabels}
               showAnnotations={showAnnotations}
