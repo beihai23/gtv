@@ -11,6 +11,7 @@ import { collapsedRuns, type CollapsedRun } from '../collapse';
 import { collectAuthors, type Author } from '../authors';
 import { createDelayGate, step as delayGateStep, type DelayGate } from '../delaygate';
 import { saveViewport, loadViewport } from '../viewpersist';
+import { flowDirAtChild, arrowAtChild, arrowPoints, arrowAlpha, hexToRgba, type FlowArrow } from '../edgeflow';
 
 /** A busy indicator must hold off for a beat (sub-frame async waits never
  *  flash it) and, once visible, stay long enough to read as a state rather
@@ -222,8 +223,15 @@ interface EdgeEntry {
   from: string;
   to: string;
   color: string;
+  /** Paint style for the stroke: the flat lane color, or — on the cross-lane
+   *  connectors — a parent->child alpha gradient whose faint tail reads as
+   *  "code arrives here". Arrows still fill with the flat color. */
+  stroke: string | CanvasGradient;
   width: number;
   opacity: number;
+  /** Child-end arrowhead (parent -> child flow). Null on Direct edges —
+   *  they ride their lane bar in the same color and would only add noise. */
+  arrow: FlowArrow | null;
   x0: number;
   x1: number;
   y0: number;
@@ -264,7 +272,7 @@ interface CanvasModel {
   laneBars: LaneBarEntry[];
   laneBarByLane: Map<number, LaneBarEntry>;
   traceBars: { y: number; x1: number; x2: number; color: string }[];
-  patchLinks: { p: Path2D; color: string }[];
+  patchLinks: { p: Path2D; color: string; arrow: FlowArrow | null }[];
   edges: EdgeEntry[];
   edgeMaxSpan: number;
   nodes: NodeEntry[];
@@ -474,6 +482,9 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       cv.width = Math.max(1, Math.round(width * dpr));
       cv.height = Math.max(1, Math.round(height * dpr));
     }
+    // One context instance per canvas: the flow-fade gradients built below
+    // in scene coordinates stay valid for every paint()'s pan/zoom transform.
+    const g2d = cv?.getContext('2d') ?? null;
 
     // --- current-lane band ----------------------------------------------------
     // "You are here" extended from a point (the HEAD node's green ring) to
@@ -588,7 +599,8 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
     // and the control x's stay strictly between the endpoints (k is capped
     // at 45% of |dx|), so x(t) is monotone: the eye can always tell which
     // commit came first. Authored direction is unchanged per edge type —
-    // the flow overlay's dot march keys off it. Time-inverted pairs
+    // the click overlay's dot march and edgeflow.ts's flow-direction read
+    // both key off it. Time-inverted pairs
     // (rebase/amend clock skew, dx < 0) get the mirrored shape: the line
     // trending backward is then the TRUTH about the data.
     const diagCurve = (x1: number, y1: number, x2: number, y2: number): string => {
@@ -613,12 +625,22 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       const k = Math.min(Math.abs(dx), Math.abs(dy)) * 0.5;
       return `M ${x1} ${y1} C ${x1} ${y1 + Math.sign(dy) * k}, ${x2 - Math.sign(dx) * k} ${y2}, ${x2} ${y2}`;
     };
-    const edgePath = (d: CommitEdge): string => {
+    // edgeRoute: the drawable path PLUS the unit direction the code flow
+    // arrives at the child commit (parent -> child — the convention the
+    // click overlay's marching dots follow). The direction reads off the
+    // SAME tangents each route authors (edgeflow.ts), so the arrowhead can
+    // never disagree with the curve it rides: diag routes arrive at 45°
+    // (sign vector, not chord slope), elbow routes vertically into a merge
+    // commit / horizontally into a fork's first commit.
+    const edgeRoute = (d: CommitEdge): { path: string; flow: ReturnType<typeof flowDirAtChild> } | null => {
       const from = commitMap.get(d.from);
       const to = commitMap.get(d.to);
-      if (!from || !to) return '';
+      if (!from || !to) return null;
       if (d.edge_type === 'Direct') {
-        return `M ${from.x} ${from.y} L ${to.x} ${to.y}`;
+        return {
+          path: `M ${from.x} ${from.y} L ${to.x} ${to.y}`,
+          flow: flowDirAtChild('chord', from.x, from.y, to.x, to.y),
+        };
       }
       if (d.edge_type === 'Merge') {
         // Merge link: mirrored fork routing — climb out of the merged lane's
@@ -629,9 +651,15 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
         const span = laneSpan.get(to.lane);
         const laneEndsAtParent = !!span && to.x >= span.max - 0.5;
         if (to.x <= from.x && laneEndsAtParent) {
-          return elbowVH(from.x, from.y, to.x, to.y);
+          return {
+            path: elbowVH(from.x, from.y, to.x, to.y),
+            flow: flowDirAtChild('vertical', from.x, from.y, to.x, to.y),
+          };
         }
-        return diagCurve(from.x, from.y, to.x, to.y);
+        return {
+          path: diagCurve(from.x, from.y, to.x, to.y),
+          flow: flowDirAtChild('diag45', from.x, from.y, to.x, to.y),
+        };
       }
       // fork (Branch): drop out of the fork-point commit (time-aligned with
       // the commit the branch was born at), then glide right into the child
@@ -641,11 +669,17 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       const span = laneSpan.get(from.lane);
       const laneBornAtChild = !!span && from.x <= span.min + 0.5;
       if (to.x <= from.x && laneBornAtChild) {
-        return elbowVH(to.x, to.y, from.x, from.y);
+        return {
+          path: elbowVH(to.x, to.y, from.x, from.y),
+          flow: flowDirAtChild('horizontal', from.x, from.y, to.x, to.y),
+        };
       }
       // Time-inverted fork (child commit timestamps earlier than the fork
       // commit — rebase/amend artifacts) or displaced lane birth.
-      return diagCurve(to.x, to.y, from.x, from.y);
+      return {
+        path: diagCurve(to.x, to.y, from.x, from.y),
+        flow: flowDirAtChild('diag45', from.x, from.y, to.x, to.y),
+      };
     };
     const isHotEdge = (d: { from: string; to: string }) =>
       edgeHighlight !== null && edgeHighlight.from === d.from && edgeHighlight.to === d.to;
@@ -653,14 +687,15 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
     for (const d of visibleEdges) {
       const from = commitMap.get(d.from);
       const to = commitMap.get(d.to);
-      if (!from || !to) continue; // dangling edge datum: undrawable, unhittable
-      const dStr = edgePath(d);
-      const color = isHotEdge(d) ? cssVar('--edge-hot', '#FFD166')
+      const route = edgeRoute(d);
+      if (!route || !from || !to) continue; // dangling edge datum: undrawable, unhittable
+      const hot = isHotEdge(d);
+      const color = hot ? cssVar('--edge-hot', '#FFD166')
         : ownerColor(from.lane_owner);
-      const width = isHotEdge(d) ? 4
+      const width = hot ? 4
         : d.edge_type === 'Direct' ? 2.5 : d.edge_type === 'Branch' ? 1.8 : 1.3;
       let opacity: number;
-      if (isHotEdge(d)) opacity = 1;
+      if (hot) opacity = 1;
       else if (focusedLane && d.edge_type === 'Merge') {
         // in focus mode keep merge links touching the focused lane visible
         const touches = from.lane_owner === focusedLane || to?.lane_owner === focusedLane;
@@ -668,15 +703,32 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       } else {
         opacity = dimOthers(from.lane_owner) ? 0.08 : (d.edge_type === 'Merge' ? 0.7 : 0.9);
       }
+      // Flow fade: the cross-lane connectors stroke as an alpha gradient —
+      // faint at the parent (where the code comes FROM) to full strength at
+      // the child (where it LANDS) — so brightness itself carries the
+      // direction, with the child-end arrowhead making it explicit. Direct
+      // edges stay flat (they ride the lane bar in the same color anyway),
+      // and a hot edge stays solid under its marching-dot overlay.
+      let stroke: string | CanvasGradient = color;
+      if (!hot && d.edge_type !== 'Direct' && g2d) {
+        const grad = g2d.createLinearGradient(to.x, to.y, from.x, from.y);
+        grad.addColorStop(0, hexToRgba(color, 0.3));
+        grad.addColorStop(1, color);
+        stroke = grad;
+      }
       model.edges.push({
-        p: new Path2D(dStr),
-        d: dStr,
+        p: new Path2D(route.path),
+        d: route.path,
         type: d.edge_type,
         from: d.from,
         to: d.to,
         color,
+        stroke,
         width,
         opacity,
+        arrow: d.edge_type === 'Direct'
+          ? null
+          : arrowAtChild(from.x, from.y, nodeRadius(from), route.flow, width),
         x0: Math.min(from.x, to.x),
         x1: Math.max(from.x, to.x),
         y0: Math.min(from.y, to.y),
@@ -698,9 +750,11 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       const b = commitMap.get(l.to);
       if (!a || !b) continue;
       const [p, q] = a.x <= b.x ? [a, b] : [b, a];
+      const flow = flowDirAtChild('diag45', q.x, q.y, p.x, p.y);
       model.patchLinks.push({
         p: new Path2D(diagCurve(p.x, p.y, q.x, q.y)),
         color: l.kind === 'rebase' ? cssVar('--patch-rebase', '#26C6DA') : cssVar('--patch-cherry', '#FFA726'),
+        arrow: arrowAtChild(q.x, q.y, nodeRadius(q), flow, 1.5),
       });
     }
 
@@ -1225,6 +1279,24 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
       // where the old SVG strokes antialiased to ~1px. Clamp every stroke and
       // the node radius to a 1 CSS-px screen floor.
       const hair = 1 / t.k;
+      // Shared child-end flow-arrowhead painter. Drops out (and fades in)
+      // by on-screen size so overview zoom — where an edge is shorter than
+      // the glyph itself — stays dot-clean instead of sprouting sub-pixel
+      // triangles; the fill uses the flat edge color, never the gradient.
+      const paintArrow = (a: FlowArrow, color: string, alpha: number) => {
+        const fade = arrowAlpha(a.s, t.k);
+        if (fade <= 0) return;
+        if (a.x < vx0 - a.s || a.x > vx1 + a.s || a.y < vy0 - a.s || a.y > vy1 + a.s) return;
+        const [tip, p1, p2] = arrowPoints(a);
+        ctx.globalAlpha = alpha * fade;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.closePath();
+        ctx.fill();
+      };
       // gap breaks
       ctx.globalAlpha = 0.35;
       ctx.strokeStyle = cssVar('--gap-break', '#a06a3a');
@@ -1280,6 +1352,11 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
         ctx.strokeStyle = pl.color;
         ctx.stroke(pl.p);
       }
+      // patch-link flow arrows: original -> copy, same child-end convention
+      ctx.setLineDash([]);
+      for (const pl of m.patchLinks) {
+        if (pl.arrow) paintArrow(pl.arrow, pl.color, 0.75);
+      }
       // edges
       ctx.setLineDash([]);
       const [eLo, eHi] = xWindow(m.edges, m.edgeMaxSpan, vx0, vx1);
@@ -1287,9 +1364,17 @@ export function Timeline({ data, viewKey, onCommitClick, selectedCommitId, reset
         const e = m.edges[i];
         if (e.y1 < vy0 || e.y0 > vy1) continue;
         ctx.globalAlpha = e.opacity;
-        ctx.strokeStyle = e.color;
+        ctx.strokeStyle = e.stroke;
         ctx.lineWidth = Math.max(e.width, hair);
         ctx.stroke(e.p);
+      }
+      // flow arrowheads: painted after every stroke so a crossing edge can
+      // never bury one (nodes, painted next, still cap the tips)
+      for (let i = eLo; i < eHi; i++) {
+        const e = m.edges[i];
+        if (!e.arrow) continue;
+        if (e.y1 < vy0 || e.y0 > vy1) continue;
+        paintArrow(e.arrow, e.color, e.opacity);
       }
       // nodes
       ctx.lineCap = 'butt';

@@ -217,6 +217,18 @@ src/
   delaygate.ts    delay-gate state machine for busy indicators (350ms show-up
                   delay + 500ms minimum show, pure step(gate, busy, now));
                   Timeline's useDelayedBusy wraps it with setTimeout
+  edgeflow.ts     pure geometry behind the edge flow markers: flowDirAtChild
+                  computes the unit direction code arrives at the child
+                  commit off the SAME bezier tangents the Timeline's router
+                  authors (diag routes arrive at 45° sign vectors, elbow
+                  routes horizontally into a fork's first commit /
+                  vertically into a merge commit), arrowAtChild/arrowPoints
+                  build the child-end arrowhead (tip r+2 outside the node
+                  rim), arrowAlpha gates glyphs by on-screen size (drop
+                  below 2.5 CSS px, fade to 4.5), hexToRgba feeds the
+                  parent->child fade gradient stops. Code flows parent ->
+                  child everywhere — the same convention as the edge-click
+                  overlay's marching dots
   laneview.ts     lane view modes (the map model): modeHiddenLanes computes
                   the DISPLAY-level exclusion set for the header modes (all /
                   ★ starred / active top-N / author) — HEAD's lane, starred
@@ -339,6 +351,20 @@ src/
                                 draw's d3 zoom listeners (svg.on('.zoom',
                                 null)) so redraws never stack gesture
                                 handlers.
+                                Edge flow style (edgeflow.ts): cross-lane
+                                connectors (Branch/Merge) stroke as an alpha
+                                gradient — faint at the parent they come from,
+                                full strength at the child they land in —
+                                built once per model rebuild in scene
+                                coordinates (valid under any pan/zoom CTM),
+                                plus a child-end arrowhead oriented off the
+                                route's real bezier tangents (never the chord
+                                slope); arrows drop out below 2.5 CSS screen
+                                px so overview zoom stays dot-clean; Direct
+                                edges stay flat (they ride the lane bar in
+                                the same color) and a hot edge stays solid
+                                under its marching-dot overlay; patch links
+                                (cherry-pick/rebase) carry the same arrows.
                                 Label system: fork/merge 🌱/🔀 annotations are
                                 off by default (view-menu toggle, hover tooltip
                                 recalls them); a merge whose source lane is
@@ -443,7 +469,8 @@ npm install                 # frontend deps (also pulls @tauri-apps/cli)
 npm run tauri dev           # run the full desktop app (vite dev server + Rust)
 npm run build               # typecheck (tsc) + vite production build → dist/
 npm run tauri build         # produce a bundled desktop app
-npm test                    # frontend pure-function tests (vitest, src/*.test.ts)
+npm test                    # frontend pure-function tests (vitest, src/*.test.ts),
+                            # 255 cases across 25 files
 
 cd src-tauri
 cargo test                  # ALL tests: pure layout tests + tour-repo benchmark
@@ -455,7 +482,7 @@ cargo run --example dump_json -- /path/to/repo > public/mock-data.json
 There is no CI, no linter config, and no formatter config beyond the defaults.
 TypeScript is the gate on the frontend (`npm run build` runs `tsc` with `strict`,
 `noUnusedLocals`, `noUnusedParameters`). Frontend pure-function tests use vitest
-(`npm test`, 235 cases across 24 files, 4 skipped: `src/inactive.test.ts`,
+(`npm test`, 255 cases across 25 files, 4 skipped: `src/inactive.test.ts`,
 `src/laneview.test.ts`, `src/laneview.pipeline.test.ts`,
 `src/authors.test.ts`,
 `src/locate.test.ts`, `src/related.test.ts`, `src/daterange.test.ts`,
@@ -463,6 +490,7 @@ TypeScript is the gate on the frontend (`npm run build` runs `tsc` with `strict`
 `src/terminalSize.test.ts`, `src/detailSize.test.ts`,
 `src/compare.test.ts`, `src/collapse.test.ts`, `src/tabs.test.ts`,
 `src/filetree.test.ts`, `src/diffparse.test.ts`, `src/delaygate.test.ts`,
+`src/edgeflow.test.ts`,
 `src/components/minimap.test.ts`, plus the vscode-gtv engine/e2e files —
 `vscode-gtv/src/engine/worktree.test.ts` includes the repo-missing
 watcher cases and `vscode-gtv/src/engine/refresh.test.ts` pins the
